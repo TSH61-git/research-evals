@@ -187,11 +187,28 @@ def claim_checks(*, output, **kwargs):
     real = [c for c in claims(output["report"]) if not c.is_gap]
     if not real:
         return []
-    # TODO: for each claim cl in real, for each citation number n in cl.cites:
-    #   cite = by_n.get(n, {"doc_id": "", "url": ""})
-    #   v = judge_claim(cl.text, excerpt_for(cl.text, cite["doc_id"]), cite["url"])["verdict"]
-    # Then compute the three values described above and return three Evaluations.
-    return []
+    opened = set(output["fetched"])
+    pair_scores, recalled, grounded, unsupported = [], 0, 0, []
+    for cl in real:
+        supported = good_source = False
+        for n in cl.cites:
+            cite = by_n.get(n, {"doc_id": "", "url": ""})
+            v = judge_claim(cl.text, excerpt_for(cl.text, cite["doc_id"]), cite["url"])["verdict"]
+            pair_scores.append({"SUPPORTED": 1.0, "PARTIAL": 0.5}.get(v, 0.0))
+            if v == "SUPPORTED":
+                supported = True
+                good_source |= cite["doc_id"] in opened and TIER.get(host(cite["url"]), 3) != 3
+        recalled += supported
+        grounded += supported and good_source
+        if not supported:
+            unsupported.append(cl.text[:60])
+    n = len(real)
+    # claims with no citation at all leave no pair to score: precision 0 rather than a free pass
+    precision = sum(pair_scores) / len(pair_scores) if pair_scores else 0.0
+    note = "unsupported: " + " | ".join(unsupported) if unsupported else ""
+    return [Evaluation(name="citation_recall", value=recalled / n, comment=note),
+            Evaluation(name="citation_precision", value=precision),
+            Evaluation(name="groundedness", value=grounded / n, comment=note)]
 
 
 # ---- step 3b -----------------------------------------------------------------------------------------------
@@ -206,8 +223,18 @@ def coverage(*, output, expected_output, **kwargs):
     nuggets = (expected_output or {}).get("must_cover", [])
     if not nuggets:
         return []
-    # TODO: judge_nugget(nug["text"], output["report"])["verdict"] for each nugget, then the two values above.
-    return []
+    points = {"YES": 1.0, "PARTIAL": 0.5}   # NO and INVALID score 0: an unreadable verdict is never a pass
+    got, weights, missing = 0.0, 0, []
+    for nug in nuggets:
+        v = judge_nugget(nug["text"], output["report"])["verdict"]
+        w = 2 if nug.get("vital") else 1
+        got += w * points.get(v, 0.0)
+        weights += w
+        if nug.get("vital") and v != "YES":
+            missing.append(nug["id"])
+    return [Evaluation(name="coverage", value=got / weights),
+            Evaluation(name="vital_covered", value=0.0 if missing else 1.0,
+                       comment=f"vital missing: {', '.join(missing)}" if missing else "")]
 
 
 JUDGE_EVALUATORS = [claim_checks, coverage]
