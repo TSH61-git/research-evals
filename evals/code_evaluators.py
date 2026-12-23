@@ -33,16 +33,24 @@ def citations_fetched(*, output, **kwargs):
     output["citations"] is what the report cites; output["fetched"] is what the tool code recorded.
     A citation of a page that was never opened is a "ghost": the model cited it from a search snippet, or
     from memory. The comment should name the ghosts, so whoever reads the score knows what to look at."""
-    # TODO: the set of cited doc_ids, minus the set of fetched doc_ids. Empty -> 1.0, otherwise 0.0.
-    return []
+    cited = list(dict.fromkeys(c["doc_id"] for c in output["citations"]))
+    ghosts = [d for d in cited if d not in set(output["fetched"])]
+    # gate.py hides comments that start with "all cited" from its failure list, so keep this prefix for passes
+    comment = f"ghost citations: {', '.join(ghosts)}" if ghosts else "all cited sources were opened"
+    return Evaluation(name="citations_fetched", value=0.0 if ghosts else 1.0, comment=comment)
 
 
 # ---- step 2b ---------------------------------------------------------------------------------------------
 def primary_share(*, output, **kwargs):
     """The share of citations whose source is tier 1 (TIER above, by host; unknown hosts are tier 3).
     No citations at all -> [] (does not apply: an honest "I found nothing" is judged elsewhere)."""
-    # TODO: the tier of each citation (TIER.get(host(c["url"]), 3)), and the share that are tier 1.
-    return []
+    cites = output["citations"]
+    if not cites:
+        return []
+    tiers = [TIER.get(host(c["url"]), 3) for c in cites]
+    share = sum(t == 1 for t in tiers) / len(tiers)
+    weak = [c["doc_id"] for c, t in zip(cites, tiers) if t != 1]
+    return Evaluation(name="primary_share", value=share, comment=f"not primary: {', '.join(weak)}" if weak else "")
 
 
 # ---- step 2c ---------------------------------------------------------------------------------------------
@@ -50,8 +58,12 @@ def my_evaluator(*, output, expected_output, metadata, **kwargs):
     """An evaluator of your choice. Ideas: a cited document that is superseded (corpus().docs[id].status),
     numbers in the report that do not appear in the cited source, too few distinct sources, a report that is
     too long. Pick something you saw go wrong when you read the reports."""
-    # TODO: your evaluator. Return Evaluation(name="...", value=..., comment="...").
-    return []
+    # preferred_sources is the exemption: a question about the old period (m07) is meant to cite the old document
+    allowed = set((expected_output or {}).get("preferred_sources", []))
+    stale = [d for d in dict.fromkeys(c["doc_id"] for c in output["citations"])
+             if d in corpus().docs and corpus().docs[d].status == "superseded" and d not in allowed]
+    return Evaluation(name="no_superseded", value=0.0 if stale else 1.0,
+                      comment=f"cited a superseded document: {', '.join(stale)}" if stale else "")
 
 
 # ---- ready-made ------------------------------------------------------------------------------------------
